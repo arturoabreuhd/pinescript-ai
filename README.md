@@ -175,6 +175,12 @@ data/
 └── pinescript-docs/             Processed JSONs (committed)
 ```
 
+## Who maintains this
+
+Built by Arthur. I use it in my own market research at [Emergence](https://emergence.augmentedjudgment.com), where rules are written down before the data is seen.
+
+Status: maintained on a best-effort basis. Issues are read once a week.
+
 ## License
 
 [MIT](LICENSE)
