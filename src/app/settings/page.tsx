@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { Eye, EyeOff, Loader2, CheckCircle, XCircle } from "lucide-react";
+import { Eye, EyeOff, Loader2, CheckCircle, XCircle, ExternalLink } from "lucide-react";
 import Sidebar from "@/components/layout/Sidebar";
 import {
   type Settings,
@@ -15,22 +15,26 @@ import {
 
 type TestStatus = "idle" | "testing" | "success" | "error";
 
-export default function SettingsPage() {
+function SettingsContent() {
   const router = useRouter();
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [showKey, setShowKey] = useState(false);
   const [testStatus, setTestStatus] = useState<TestStatus>("idle");
   const [testMessage, setTestMessage] = useState("");
   const [loaded, setLoaded] = useState(false);
+  const [oauthStep, setOauthStep] = useState<
+    "idle" | "waiting" | "exchanging"
+  >("idle");
+  const [oauthCode, setOauthCode] = useState("");
+  const [oauthError, setOauthError] = useState("");
 
   useEffect(() => {
     const stored = localStorage.getItem(STORAGE_KEY);
-    if (stored) {
-      try {
-        setSettings({ ...DEFAULT_SETTINGS, ...JSON.parse(stored) });
-      } catch {
-        // ignore
-      }
+    try {
+      const parsed = stored ? JSON.parse(stored) : {};
+      setSettings({ ...DEFAULT_SETTINGS, ...parsed });
+    } catch {
+      // ignore
     }
     setLoaded(true);
   }, []);
@@ -48,6 +52,66 @@ export default function SettingsPage() {
     setTestStatus("idle");
   }
 
+  function disconnect() {
+    setSettings((prev) => {
+      const next = { ...prev };
+      delete next.oauthToken;
+      return next;
+    });
+    const stored = localStorage.getItem(STORAGE_KEY);
+    if (stored) {
+      try {
+        const parsed = JSON.parse(stored);
+        delete parsed.oauthToken;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
+      } catch {
+        // ignore
+      }
+    }
+    setOauthStep("idle");
+    setOauthCode("");
+    setOauthError("");
+    setTestStatus("idle");
+  }
+
+  function onOAuthLinkClick() {
+    setOauthError("");
+    setOauthStep("waiting");
+  }
+
+  async function exchangeOAuthCode() {
+    if (!oauthCode.trim()) return;
+    setOauthStep("exchanging");
+    setOauthError("");
+    try {
+      const res = await fetch("/api/auth/anthropic/exchange", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: oauthCode.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        const detail = data.detail ? JSON.stringify(data.detail) : "";
+        setOauthError(`${data.error || "Token exchange failed"}${detail ? ` — ${detail}` : ""}`);
+        setOauthStep("waiting");
+        return;
+      }
+      setSettings((prev) => ({ ...prev, oauthToken: data.accessToken }));
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          ...JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"),
+          oauthToken: data.accessToken,
+        })
+      );
+      setOauthStep("idle");
+      setOauthCode("");
+    } catch {
+      setOauthError("Exchange failed. Try again.");
+      setOauthStep("waiting");
+    }
+  }
+
   async function testConnection() {
     setTestStatus("testing");
     setTestMessage("");
@@ -63,6 +127,7 @@ export default function SettingsPage() {
             apiKey: settings.apiKey,
             model: settings.model,
             ollamaUrl: settings.ollamaUrl,
+            oauthToken: settings.oauthToken,
           },
           test: true,
         }),
@@ -90,19 +155,29 @@ export default function SettingsPage() {
   const canSave =
     settings.provider === "ollama"
       ? settings.ollamaUrl.length > 0 && settings.model.length > 0
-      : settings.apiKey.length > 0 && settings.model.length > 0;
+      : settings.provider === "anthropic"
+        ? (settings.apiKey.length > 0 || !!settings.oauthToken) &&
+          settings.model.length > 0
+        : settings.apiKey.length > 0 && settings.model.length > 0;
 
   if (!loaded) return null;
 
   return (
     <div className="flex min-h-screen">
       <Sidebar />
-      <main className="ml-[56px] flex-1 flex items-center justify-center p-6">
+      <main className="md:ml-[56px] flex-1 flex items-center justify-center p-4 pt-16 md:p-6">
         <div className="w-full max-w-lg">
           <h1 className="text-2xl font-semibold text-text mb-1">Settings</h1>
           <p className="text-text-dim text-sm mb-8">
             Configure your AI provider and PineScript preferences.
           </p>
+
+          {/* OAuth Error Banner */}
+          {oauthError && (
+            <div className="mb-6 px-4 py-3 rounded-lg text-sm border bg-accent-error/10 border-accent-error/20 text-accent-error">
+              {oauthError}
+            </div>
+          )}
 
           {/* Provider */}
           <div className="mb-6">
@@ -110,25 +185,27 @@ export default function SettingsPage() {
               AI Provider
             </label>
             <div className="flex gap-2">
-              {(["anthropic", "openai", "google", "ollama"] as Provider[]).map((p) => (
-                <button
-                  key={p}
-                  onClick={() => update("provider", p)}
-                  className={`flex-1 py-2.5 px-3 rounded-lg text-sm font-medium border transition-colors ${
-                    settings.provider === p
-                      ? "border-border-subtle bg-surface-elevated text-white"
-                      : "border-border bg-surface text-text-dim hover:border-border-subtle hover:text-text-secondary"
-                  }`}
-                >
-                  {p === "anthropic"
-                    ? "Anthropic"
-                    : p === "openai"
-                      ? "OpenAI"
-                      : p === "google"
-                        ? "Google"
-                        : "Ollama"}
-                </button>
-              ))}
+              {(["anthropic", "openai", "google", "ollama"] as Provider[]).map(
+                (p) => (
+                  <button
+                    key={p}
+                    onClick={() => update("provider", p)}
+                    className={`flex-1 py-2.5 px-3 rounded-lg text-sm font-medium border transition-colors ${
+                      settings.provider === p
+                        ? "border-border-subtle bg-surface-elevated text-white"
+                        : "border-border bg-surface text-text-dim hover:border-border-subtle hover:text-text-secondary"
+                    }`}
+                  >
+                    {p === "anthropic"
+                      ? "Anthropic"
+                      : p === "openai"
+                        ? "OpenAI"
+                        : p === "google"
+                          ? "Google"
+                          : "Ollama"}
+                  </button>
+                )
+              )}
             </div>
           </div>
 
@@ -145,6 +222,10 @@ export default function SettingsPage() {
                 placeholder="http://localhost:11434"
                 className="w-full px-3 py-2.5 bg-surface border border-border rounded-lg text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-border-subtle transition-colors font-mono"
               />
+            ) : settings.provider === "anthropic" && settings.oauthToken ? (
+              <div className="px-3 py-2.5 bg-surface border border-border rounded-lg text-sm text-text-muted">
+                Not needed — using Claude OAuth
+              </div>
             ) : (
               <div className="relative">
                 <input
@@ -170,6 +251,79 @@ export default function SettingsPage() {
               </div>
             )}
           </div>
+
+          {/* OAuth Section - Anthropic only */}
+          {settings.provider === "anthropic" && (
+            <div className="mb-6">
+              <div className="flex items-center gap-2 mb-2">
+                <label className="block text-sm font-medium text-text">
+                  Claude OAuth
+                </label>
+                <span className="px-1.5 py-0.5 rounded text-xs font-medium bg-amber-500/20 text-amber-400 border border-amber-500/30">
+                  Experimental
+                </span>
+              </div>
+              <p className="text-xs text-text-dim mb-3">
+                Sign in with your Claude account. After authorizing, copy the
+                code and paste it below.
+              </p>
+              {settings.oauthToken ? (
+                <div className="flex items-center gap-3">
+                  <span className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-accent-success/10 border border-accent-success/20 text-accent-success text-sm font-medium">
+                    <CheckCircle size={14} />
+                    Connected
+                  </span>
+                  <button
+                    onClick={disconnect}
+                    className="px-3 py-1.5 rounded-lg text-sm font-medium border border-border bg-surface text-text-dim hover:text-text-secondary hover:border-border-subtle transition-colors"
+                  >
+                    Disconnect
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <a
+                    href="/api/auth/anthropic"
+                    target="_blank"
+                    rel="noopener"
+                    onClick={onOAuthLinkClick}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium border border-border bg-surface text-text-dim hover:text-text-secondary hover:border-border-subtle transition-colors"
+                  >
+                    <ExternalLink size={14} />
+                    Authorize with Claude
+                  </a>
+                  {oauthStep !== "idle" && (
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={oauthCode}
+                        onChange={(e) => setOauthCode(e.target.value)}
+                        onKeyDown={(e) =>
+                          e.key === "Enter" && exchangeOAuthCode()
+                        }
+                        placeholder="Paste authorization code"
+                        className="flex-1 px-3 py-2 bg-surface border border-border rounded-lg text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-border-subtle transition-colors font-mono"
+                        disabled={oauthStep === "exchanging"}
+                        autoFocus
+                      />
+                      <button
+                        onClick={exchangeOAuthCode}
+                        disabled={
+                          !oauthCode.trim() || oauthStep === "exchanging"
+                        }
+                        className="px-4 py-2 rounded-lg text-sm font-medium bg-white text-background hover:bg-text-secondary transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2"
+                      >
+                        {oauthStep === "exchanging" && (
+                          <Loader2 size={14} className="animate-spin" />
+                        )}
+                        Connect
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Model */}
           <div className="mb-6">
@@ -231,16 +385,21 @@ export default function SettingsPage() {
               Transpiler Validation
             </label>
             <button
-              onClick={() => update("transpilerEnabled", !settings.transpilerEnabled)}
+              onClick={() =>
+                update("transpilerEnabled", !settings.transpilerEnabled)
+              }
               className={`w-full py-2.5 px-3 rounded-lg text-sm text-left border transition-colors ${
                 settings.transpilerEnabled
                   ? "border-border-subtle bg-surface-elevated text-white"
                   : "border-border bg-surface text-text-dim hover:border-border-subtle"
               }`}
             >
-              <span className="font-medium">{settings.transpilerEnabled ? "Enabled" : "Disabled"}</span>
+              <span className="font-medium">
+                {settings.transpilerEnabled ? "Enabled" : "Disabled"}
+              </span>
               <span className="block text-xs text-text-dim mt-0.5">
-                Experimental — uses pine-transpiler to catch syntax errors via AST parsing
+                Experimental — uses pine-transpiler to catch syntax errors via
+                AST parsing
               </span>
             </button>
           </div>
@@ -284,4 +443,8 @@ export default function SettingsPage() {
       </main>
     </div>
   );
+}
+
+export default function SettingsPage() {
+  return <SettingsContent />;
 }
